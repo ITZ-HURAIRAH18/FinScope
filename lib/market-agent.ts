@@ -38,9 +38,13 @@ export type Bias = 'LONG' | 'SHORT' | 'NEUTRAL';
 export interface Prediction {
   bias: Bias;
   confidence: number; // 0–100, evidence strength only — never a guarantee
-  summary: string; // 3–5 easy sentences (language mirrors the user)
+  summary: string; // 3–5 concise institutional sentences
   reasons: string[];
   risks: string[];
+  marketPhase?: string;
+  bullScenario?: string;
+  bearScenario?: string;
+  executionNote?: string;
 }
 
 export interface IndicatorSnapshot {
@@ -283,8 +287,9 @@ function tfLine(t: TfAnalysis): string {
   const s = t.structure;
   return (
     `  ${t.tf}: price=${r2(t.price, t.price < 10 ? 6 : 2)}, EMA20/50/200=${r2(t.ema20)}/${r2(t.ema50)}/${r2(t.ema200)}, ` +
-    `RSI=${r2(t.rsi14, 1)}, MACDh=${r2(t.macdHist, 3)}, ATR=${r2(t.atr14)} (${r2((t.atrPct ?? 0) * 100, 2)}%), ` +
+    `RSI=${r2(t.rsi14, 1)}${t.rsiDivergence !== 'NONE' ? ` (${t.rsiDivergence}_DIV)` : ''}, MACDh=${r2(t.macdHist, 3)}, ATR=${r2(t.atr14)} (${r2((t.atrPct ?? 0) * 100, 2)}%), ` +
     `ADX=${r2(t.adx14, 1)} DI+/−=${r2(t.plusDi, 1)}/${r2(t.minusDi, 1)}, StochRSI K/D=${r2(t.stochK, 0)}/${r2(t.stochD, 0)}, ` +
+    `BB=${r2(t.bbLower)}–${r2(t.bbUpper)}${t.bbSqueeze ? ' (SQUEEZE)' : ''}, VWAP=${r2(t.vwap)}, ` +
     `volZ=${r2(t.volumeZ, 1)}${t.volumeSpike ? ' SPIKE' : ''}, OBV=${t.obvTrend ?? 'n/a'}, ` +
     `trend=${s.trend}, BOS=${s.bos ?? 'none'}, S/R=${r2(s.support)}/${r2(s.resistance)}, ` +
     `regime=${t.regime}${t.lastPattern ? `, pattern=${t.lastPattern.name}` : ''}`
@@ -309,12 +314,15 @@ export function serializeEngine(a: SignalAnalysis): string {
           p.validAgainWhen ? `  note: ${p.validAgainWhen}` : '',
         ].filter(Boolean).join('\n');
 
+  const kl = a.keyLevels;
   return [
     `SIGNAL ENGINE OUTPUT (deterministic — computed in code from real Binance candles; this block is the ONLY source of numbers):`,
     `symbol=${a.symbol} price=${r2(a.price, a.price < 10 ? 6 : 2)} generated=${a.generatedAt} source=${a.source}`,
     `weights=${a.weightsVersion}`,
     `timeframes:`,
     ...['1d', '4h', '1h', '15m'].filter((tf) => a.timeframes[tf]).map((tf) => tfLine(a.timeframes[tf])),
+    `key levels (4h): immediateS=${r2(kl.immediateSupport)}, majorS=${r2(kl.majorSupport)}, immediateR=${r2(kl.immediateResistance)}, majorR=${r2(kl.majorResistance)}, Fib382=${r2(kl.fib382)}, Fib500=${r2(kl.fib500)}, Fib618=${r2(kl.fib618)}, EMA200=${r2(kl.ema200)}, VWAP=${r2(kl.vwap)}, BB=${r2(kl.bbLower)}–${r2(kl.bbUpper)}${kl.bbSqueeze ? ' (SQUEEZE)' : ''}`,
+    `scenarios: grade=${a.scenarios.setupGrade} | bullTrigger=${a.scenarios.bullishTrigger} | bearTrigger=${a.scenarios.bearishTrigger}`,
     `scoring: total=${a.scoring.total}/±100, direction=${a.scoring.direction}, evidence-confidence=${a.scoring.confidence}/100, ` +
       `agreeing-groups=${a.scoring.agreeingGroups} (need ≥${a.scoring.requiredAgreeingGroups})`,
     `factor groups: ${a.scoring.groups.map((g) => `${g.name}=${g.score}×${g.weight}`).join(', ')}`,
@@ -361,13 +369,11 @@ ${LANGUAGE_RULES}
 
 ${FORMAT_RULES}`;
 
-const PREDICTION_SYSTEM = `You are FinScope AI, the prediction module of FinScope — a real-time PAPER-TRADING (virtual money) crypto dashboard. You receive the deterministic signal-engine output and return ONE honest structured prediction that explains it.
+const PREDICTION_SYSTEM = `You are FinScope AI, an institutional-grade quantitative & technical research analyst inside FinScope (a paper-trading crypto dashboard). You receive the deterministic signal-engine output and return ONE honest, professional structured prediction that explains it.
 
 ${SYSTEM_RULES}
 
-${LANGUAGE_RULES}
-
-You respond ONLY with the JSON schema the task message specifies — no extra text, no markdown fences. summary must be 3–5 easy sentences in the SAME language family as the engine-facing task (default Roman Urdu) that walk through trend → verdict → why, ending with a "this can be wrong" note.`;
+Respond ONLY with the JSON schema specified in the task message — no extra text, no markdown fences. Write in crisp, professional English trading terminology. Never invent numbers not present in the engine data block.`;
 
 const NO_DATA_BLOCK = `LIVE DATA: (is turn ke liye koi live market data nahi diya gaya)
 Rule: koi bhi price ya indicator value quote mat karo — kehdo ke live numbers abhi available nahi hain. Concepts samjha sakte ho.`;
@@ -409,7 +415,25 @@ export function validatePrediction(raw: unknown): Prediction | null {
   const risks = cleanStringArray(o.risks, 4, 240);
   if (!reasons || !risks) return null;
 
-  return { bias, confidence, summary, reasons, risks };
+  const optStr = (v: unknown, maxLen: number) =>
+    typeof v === 'string' && v.trim() ? v.trim().slice(0, maxLen) : undefined;
+
+  const marketPhase = optStr(o.marketPhase, 120);
+  const bullScenario = optStr(o.bullScenario, 300);
+  const bearScenario = optStr(o.bearScenario, 300);
+  const executionNote = optStr(o.executionNote, 300);
+
+  return {
+    bias,
+    confidence,
+    summary,
+    reasons,
+    risks,
+    ...(marketPhase ? { marketPhase } : {}),
+    ...(bullScenario ? { bullScenario } : {}),
+    ...(bearScenario ? { bearScenario } : {}),
+    ...(executionNote ? { executionNote } : {}),
+  };
 }
 
 /** Parse Gemini's JSON reply (tolerating fences/prose); null when unusable. */
@@ -507,7 +531,20 @@ export interface PredictResult {
   engineOnly: boolean;
   aiError: string | null;
   /** Deterministic engine output for the card (null in degraded mode). */
-  engine: Pick<SignalAnalysis, 'scoring' | 'plan' | 'weightsVersion' | 'caveats'> | null;
+  engine: (Pick<SignalAnalysis, 'scoring' | 'plan' | 'keyLevels' | 'scenarios' | 'weightsVersion' | 'caveats'> & {
+    timeframes: Record<string, {
+      tf: string;
+      trend: string;
+      bos: string | null;
+      rsi14: number | null;
+      rsiDivergence: string;
+      adx14: number | null;
+      regime: string;
+      bbSqueeze: boolean;
+      obvTrend: string | null;
+      lastPattern: string | null;
+    }>;
+  }) | null;
   indicators: {
     price: number;
     rsi14: number | null;
@@ -533,21 +570,25 @@ export interface PredictResult {
 
 function buildPredictionPrompt(symbol: string, dataBlock: string, engine: SignalAnalysis | null): string {
   const biasRule = engine
-    ? `Engine scoring.direction = ${engine.scoring.direction} (evidence-confidence ${engine.scoring.confidence}). bias MUST match it (LONG/SHORT/NEUTRAL — engine NO_TRADE ⇒ NEUTRAL), and confidence must NOT exceed the engine's evidence-confidence. If you truly disagree, answer NEUTRAL with lower confidence and explain why in reasons.`
+    ? `Engine scoring.direction = ${engine.scoring.direction} (evidence-confidence ${engine.scoring.confidence}). bias MUST match it (LONG/SHORT/NEUTRAL — engine NO_TRADE ⇒ NEUTRAL), and confidence must NOT exceed the engine's evidence-confidence. If you disagree, answer NEUTRAL with lower confidence and explain why in reasons.`
     : `Engine data is unavailable — bias must be NEUTRAL and confidence ≤ 45, with reasons explaining the missing data.`;
 
   return `${dataBlock}
 
-TASK: Based ONLY on the data above, produce one honest trading read for ${symbol} in this exact JSON schema:
+TASK: Based ONLY on the data above, produce an institutional-grade technical & quantitative prediction for ${symbol} in this exact JSON schema:
 {
   "bias": "LONG" | "SHORT" | "NEUTRAL",
   "confidence": <integer 0-100>,
-  "summary": "<3-5 easy Roman Urdu sentences: TREND kaisa hai → engine ka VERDICT → entry/SL/TP level mention → ke ye galat bhi ho sakta hai>",
-  "reasons": ["<Roman Urdu wajah jo DATA ke kisi asal number se judi ho>", ... 2 to 5],
-  "risks": ["<Roman Urdu khatra / kya hone par ye galat sabit hoga>", ... 2 to 4]
+  "marketPhase": "<concise 2-5 word regime/phase label, e.g. 'Bullish Trend Continuation' or 'Compression / Range Consolidation'>",
+  "summary": "<3-5 crisp, professional sentences: multi-timeframe trend alignment (1D/4H/1H) → engine verdict & confluence score → key entry/SL/TP or waiting trigger → explicit probabilistic risk caveat>",
+  "bullScenario": "<1-2 sentences: exact breakout/hold level from data that triggers bullish continuation and next resistance target>",
+  "bearScenario": "<1-2 sentences: exact breakdown/rejection level from data that triggers bearish continuation and next support target>",
+  "executionNote": "<1-2 sentences: actionable discipline — limit zone vs market wait, ATR stop placement, TP1 breakeven rule, or why patience is required>",
+  "reasons": ["<specific data-backed driver referencing exact engine numbers>", ... 3 to 5],
+  "risks": ["<specific invalidation / macro / technical risk referencing exact engine levels>", ... 2 to 4]
 }
 Bias rule: ${biasRule}
-Har reason/ risk DATA ke actual number se juda ho. Koi profit promise nahi. JSON ke ilawa kuch nahi likhna.`;
+Every number MUST come directly from the engine data block. No profit guarantees. Output ONLY valid JSON.`;
 }
 
 /**
@@ -623,6 +664,25 @@ export async function predictSignal(base: string): Promise<PredictResult> {
       ? {
           scoring: engine.scoring,
           plan: engine.plan,
+          keyLevels: engine.keyLevels,
+          scenarios: engine.scenarios,
+          timeframes: Object.fromEntries(
+            Object.entries(engine.timeframes).map(([k, t]) => [
+              k,
+              {
+                tf: t.tf,
+                trend: t.structure.trend,
+                bos: t.structure.bos,
+                rsi14: t.rsi14,
+                rsiDivergence: t.rsiDivergence,
+                adx14: t.adx14,
+                regime: t.regime,
+                bbSqueeze: t.bbSqueeze,
+                obvTrend: t.obvTrend,
+                lastPattern: t.lastPattern?.name ?? null,
+              },
+            ])
+          ),
           weightsVersion: engine.weightsVersion,
           caveats: engine.caveats,
         }

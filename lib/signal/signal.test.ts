@@ -7,6 +7,9 @@ import {
   targetLevels,
   detectBos,
   analyzeStructure,
+  detectRsiDivergence,
+  majorSupportResistance,
+  computeFibLevels,
 } from './structure';
 import { buildTradePlan, noTradePlan } from './levels';
 import { scoreSignal, MIN_TOTAL, REQUIRED_AGREEING_GROUPS } from './scoring';
@@ -210,6 +213,7 @@ const makeTf = (over: Partial<TfAnalysis>, tf: string): TfAnalysis => ({
   ema50: 100,
   ema200: 95,
   rsi14: 65,
+  rsiDivergence: 'NONE',
   macdHist: 0.5,
   atr14: 1.5,
   atrPct: 0.015,
@@ -218,8 +222,14 @@ const makeTf = (over: Partial<TfAnalysis>, tf: string): TfAnalysis => ({
   minusDi: 10,
   stochK: 70,
   stochD: 55,
+  bbUpper: 108,
+  bbLower: 98,
+  bbBandwidthPct: 9.5,
+  bbSqueeze: false,
+  vwap: 101,
   volumeZ: 3,
   volumeSpike: true,
+  lastCandleSide: 'bull',
   obvTrend: 'RISING',
   structure: {
     trend: 'UP',
@@ -256,16 +266,16 @@ describe('scoring: confluence gates', () => {
 
   it('issues SHORT on bearish confluence', () => {
     const allBear = [
-      makeTf({ price: 95, ema50: 100, ema200: 105, rsi14: 35, macdHist: -0.5, structure: {
+      makeTf({ price: 95, ema50: 100, ema200: 105, rsi14: 35, macdHist: -0.5, lastCandleSide: 'bear', structure: {
         trend: 'DOWN', support: 88, resistance: 99, bos: 'BEARISH', swingHighCount: 6, swingLowCount: 5,
       }, obvTrend: 'FALLING' }, '15m'),
-      makeTf({ price: 95, ema50: 100, ema200: 105, rsi14: 35, macdHist: -0.5, structure: {
+      makeTf({ price: 95, ema50: 100, ema200: 105, rsi14: 35, macdHist: -0.5, lastCandleSide: 'bear', structure: {
         trend: 'DOWN', support: 88, resistance: 99, bos: 'BEARISH', swingHighCount: 6, swingLowCount: 5,
       }, obvTrend: 'FALLING' }, '1h'),
-      makeTf({ price: 95, ema50: 100, ema200: 105, rsi14: 35, macdHist: -0.5, structure: {
+      makeTf({ price: 95, ema50: 100, ema200: 105, rsi14: 35, macdHist: -0.5, lastCandleSide: 'bear', structure: {
         trend: 'DOWN', support: 88, resistance: 99, bos: 'BEARISH', swingHighCount: 6, swingLowCount: 5,
       }, obvTrend: 'FALLING' }, '4h'),
-      makeTf({ price: 95, ema50: 100, ema200: 105, rsi14: 35, macdHist: -0.5, structure: {
+      makeTf({ price: 95, ema50: 100, ema200: 105, rsi14: 35, macdHist: -0.5, lastCandleSide: 'bear', structure: {
         trend: 'DOWN', support: 88, resistance: 99, bos: 'BEARISH', swingHighCount: 6, swingLowCount: 5,
       }, obvTrend: 'FALLING' }, '1d'),
     ];
@@ -374,5 +384,32 @@ describe('engine: analyzeTf + detectPattern', () => {
 
     expect(detectPattern([])).toBeNull();
     expect(detectPattern(engulfing.slice(0, 2))).toBeNull(); // < 3 candles
+  });
+
+  it('detects bullish/bearish RSI divergence and Fibonacci / major S/R levels', () => {
+    const swings = {
+      highs: [
+        { i: 2, price: 110, timeMs: 1 },
+        { i: 6, price: 120, timeMs: 2 },
+      ],
+      lows: [
+        { i: 4, price: 95, timeMs: 3 },
+        { i: 8, price: 90, timeMs: 4 },
+      ],
+    };
+    const rsiSeries: (number | null)[] = new Array(10).fill(50);
+    rsiSeries[4] = 28;
+    rsiSeries[8] = 35; // lower low in price (90 < 95) + higher low in RSI (35 > 28) => BULLISH
+    expect(detectRsiDivergence(swings, rsiSeries)).toBe('BULLISH');
+
+    const sr = majorSupportResistance(swings, 100);
+    expect(sr.immediateSupport).toBe(95);
+    expect(sr.majorSupport).toBe(90);
+    expect(sr.immediateResistance).toBe(110);
+    expect(sr.majorResistance).toBe(120);
+
+    const fib = computeFibLevels(swings);
+    expect(fib.fib500).toBeCloseTo(105, 6);
+    expect(fib.fib618!).toBeLessThan(fib.fib500!);
   });
 });

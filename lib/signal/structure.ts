@@ -1,5 +1,5 @@
 import type { Candle } from '@/lib/market-agent';
-import type { StructureSnapshot, TrendDir } from './types';
+import type { RsiDivergence, StructureSnapshot, TrendDir } from './types';
 
 /**
  * Market structure from REAL candles — pure functions (unit-tested).
@@ -140,4 +140,106 @@ export function analyzeStructure(candles: Candle[]): StructureSnapshot {
     swingHighCount: swings.highs.length,
     swingLowCount: swings.lows.length,
   };
+}
+
+/**
+ * Detect bullish/bearish RSI divergence on the last two confirmed swing pivots.
+ * Bullish: price makes a lower low while RSI makes a higher low (> 2 pts).
+ * Bearish: price makes a higher high while RSI makes a lower high (> 2 pts).
+ */
+export function detectRsiDivergence(
+  swings: { highs: Swing[]; lows: Swing[] },
+  rsiSeries: (number | null)[]
+): RsiDivergence {
+  if (swings.lows.length >= 2) {
+    const l1 = swings.lows[swings.lows.length - 1];
+    const l0 = swings.lows[swings.lows.length - 2];
+    const r1 = rsiSeries[l1.i];
+    const r0 = rsiSeries[l0.i];
+    if (r1 !== null && r1 !== undefined && r0 !== null && r0 !== undefined) {
+      if (l1.price < l0.price && r1 > r0 + 2) return 'BULLISH';
+    }
+  }
+  if (swings.highs.length >= 2) {
+    const h1 = swings.highs[swings.highs.length - 1];
+    const h0 = swings.highs[swings.highs.length - 2];
+    const r1 = rsiSeries[h1.i];
+    const r0 = rsiSeries[h0.i];
+    if (r1 !== null && r1 !== undefined && r0 !== null && r0 !== undefined) {
+      if (h1.price > h0.price && r1 < r0 - 2) return 'BEARISH';
+    }
+  }
+  return 'NONE';
+}
+
+/** Immediate + secondary (major) support and resistance from swing pivots. */
+export function majorSupportResistance(
+  swings: { highs: Swing[]; lows: Swing[] },
+  price: number
+): {
+  immediateSupport: number | null;
+  majorSupport: number | null;
+  immediateResistance: number | null;
+  majorResistance: number | null;
+} {
+  const supports = swings.lows
+    .filter((l) => l.price < price)
+    .map((l) => l.price)
+    .sort((a, b) => b - a); // nearest first
+  const resistances = swings.highs
+    .filter((h) => h.price > price)
+    .map((h) => h.price)
+    .sort((a, b) => a - b); // nearest first
+
+  const dedup = (arr: number[], minGapPct = 0.005) => {
+    const out: number[] = [];
+    for (const v of arr) {
+      if (out.every((existing) => Math.abs(existing - v) / Math.max(price, 1e-9) > minGapPct)) {
+        out.push(v);
+      }
+    }
+    return out;
+  };
+
+  const s = dedup(supports);
+  const r = dedup(resistances);
+  return {
+    immediateSupport: s[0] ?? null,
+    majorSupport: s[1] ?? null,
+    immediateResistance: r[0] ?? null,
+    majorResistance: r[1] ?? null,
+  };
+}
+
+/**
+ * Fibonacci retracement levels (0.382 / 0.500 / 0.618) anchored to the
+ * significant high/low range of the swing pivots.
+ */
+export function computeFibLevels(
+  swings: { highs: Swing[]; lows: Swing[] }
+): { fib382: number | null; fib500: number | null; fib618: number | null } {
+  if (swings.highs.length === 0 || swings.lows.length === 0) {
+    return { fib382: null, fib500: null, fib618: null };
+  }
+  const recentHighs = swings.highs.slice(-6);
+  const recentLows = swings.lows.slice(-6);
+  const maxHigh = recentHighs.reduce((a, b) => (b.price > a.price ? b : a));
+  const minLow = recentLows.reduce((a, b) => (b.price < a.price ? b : a));
+  const range = maxHigh.price - minLow.price;
+  if (!(range > 0)) return { fib382: null, fib500: null, fib618: null };
+
+  // If the high came after the low (upswing), retrace down from high.
+  // If the low came after the high (downswing), retrace up from low.
+  const upswing = maxHigh.i >= minLow.i;
+  return upswing
+    ? {
+        fib382: maxHigh.price - range * 0.382,
+        fib500: maxHigh.price - range * 0.5,
+        fib618: maxHigh.price - range * 0.618,
+      }
+    : {
+        fib382: minLow.price + range * 0.382,
+        fib500: minLow.price + range * 0.5,
+        fib618: minLow.price + range * 0.618,
+      };
 }

@@ -9,6 +9,8 @@
 export type TrendDir = 'UP' | 'DOWN' | 'RANGE' | 'UNKNOWN';
 export type Regime = 'TRENDING' | 'RANGING' | 'HIGH_VOLATILITY';
 export type Direction = 'LONG' | 'SHORT' | 'NO_TRADE';
+export type SetupGrade = 'A+' | 'A' | 'B' | 'C' | 'WAIT';
+export type RsiDivergence = 'BULLISH' | 'BEARISH' | 'NONE';
 
 export interface CandlePattern {
   /** Display name, e.g. "Bullish Engulfing". */
@@ -28,6 +30,27 @@ export interface StructureSnapshot {
   swingLowCount: number;
 }
 
+export interface KeyLevels {
+  immediateSupport: number | null;
+  majorSupport: number | null;
+  immediateResistance: number | null;
+  majorResistance: number | null;
+  fib382: number | null;
+  fib500: number | null;
+  fib618: number | null;
+  ema200: number | null;
+  vwap: number | null;
+  bbUpper: number | null;
+  bbLower: number | null;
+  bbSqueeze: boolean;
+}
+
+export interface ScenarioAnalysis {
+  bullishTrigger: string;
+  bearishTrigger: string;
+  setupGrade: SetupGrade;
+}
+
 export interface TfAnalysis {
   tf: string; // '15m' | '1h' | '4h' | '1d'
   price: number;
@@ -36,6 +59,8 @@ export interface TfAnalysis {
   ema50: number | null;
   ema200: number | null;
   rsi14: number | null;
+  /** Bullish/bearish RSI divergence against recent swing pivots. */
+  rsiDivergence: RsiDivergence;
   macdHist: number | null;
   atr14: number | null;
   /** ATR as a fraction of price (0.015 = 1.5%) — volatility basis. */
@@ -45,10 +70,17 @@ export interface TfAnalysis {
   minusDi: number | null;
   stochK: number | null;
   stochD: number | null;
+  bbUpper: number | null;
+  bbLower: number | null;
+  bbBandwidthPct: number | null;
+  bbSqueeze: boolean;
+  vwap: number | null;
   /** Latest volume z-score vs prior 20 bars (null when unavailable). */
   volumeZ: number | null;
   /** Volume-spike flag: z ≥ 2.5. */
   volumeSpike: boolean;
+  /** Direction of the last closed candle ('bull' | 'bear' | 'flat'). */
+  lastCandleSide: 'bull' | 'bear' | 'flat';
   /** OBV slope over the last ~20 bars — accumulation vs distribution. */
   obvTrend: 'RISING' | 'FALLING' | 'FLAT' | null;
   structure: StructureSnapshot;
@@ -118,6 +150,8 @@ export interface SignalAnalysis {
   timeframes: Record<string, TfAnalysis>;
   scoring: ScoreBreakdown;
   plan: TradePlan;
+  keyLevels: KeyLevels;
+  scenarios: ScenarioAnalysis;
   weightsVersion: string;
   caveats: string[];
 }

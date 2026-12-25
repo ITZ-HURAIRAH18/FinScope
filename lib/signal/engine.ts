@@ -3,6 +3,7 @@ import { binancePair, fetchBinanceKlines } from '@/lib/binance-rest';
 import {
   adx,
   atr,
+  bollinger,
   ema,
   last,
   macd,
@@ -10,19 +11,26 @@ import {
   rsi,
   stochRsi,
   volumeSpike,
+  vwap,
   type Series,
 } from '@/lib/indicators';
 import type { Candle } from '@/lib/market-agent';
 import {
   analyzeStructure,
+  computeFibLevels,
+  detectRsiDivergence,
   findSwings,
+  majorSupportResistance,
   targetLevels,
 } from './structure';
 import { buildTradePlan, noTradePlan } from './levels';
 import { DEFAULT_WEIGHTS, MIN_RR, scoreSignal } from './scoring';
 import type {
   CandlePattern,
+  KeyLevels,
   Regime,
+  ScenarioAnalysis,
+  SetupGrade,
   SignalAnalysis,
   TfAnalysis,
 } from './types';
@@ -138,12 +146,28 @@ export function analyzeTf(candles: Candle[], tf: string): TfAnalysis {
   const volumes = candles.map((c) => c[5] ?? 0);
 
   const price = closes[closes.length - 1] ?? 0;
+  const rsiSeries = rsi(closes, 14).rsi;
   const atrSeries = atr(highs, lows, closes, 14);
   const adxSeries = adx(highs, lows, closes, 14);
   const stoch = stochRsi(closes, 14, 14, 3, 3);
+  const bb = bollinger(closes, 20, 2);
+  const vwapSeries = vwap(closes, volumes, highs, lows).vwap;
   const zSeries = volumeSpike(volumes, 20);
   const volumeZ = last(zSeries);
   const atrVal = last(atrSeries);
+  const bbBw = last(bb.bandwidth);
+  const bbBandwidthPct = bbBw !== null ? bbBw * 100 : null;
+  const swings = findSwings(candles);
+
+  // Last closed candle direction (excludes still-forming bar when ≥ 2 bars exist).
+  const closed = candles.length >= 2 ? candles[candles.length - 2] : candles[candles.length - 1];
+  const lastCandleSide: TfAnalysis['lastCandleSide'] = !closed
+    ? 'flat'
+    : closed[4] > closed[1]
+      ? 'bull'
+      : closed[4] < closed[1]
+        ? 'bear'
+        : 'flat';
 
   return {
     tf,
@@ -152,7 +176,8 @@ export function analyzeTf(candles: Candle[], tf: string): TfAnalysis {
     ema20: last(ema(closes, 20)),
     ema50: last(ema(closes, 50)),
     ema200: last(ema(closes, 200)),
-    rsi14: last(rsi(closes, 14).rsi),
+    rsi14: last(rsiSeries),
+    rsiDivergence: detectRsiDivergence(swings, rsiSeries),
     macdHist: last(macd(closes).histogram),
     atr14: atrVal,
     atrPct: atrPctOf(atrVal, price),
@@ -161,8 +186,14 @@ export function analyzeTf(candles: Candle[], tf: string): TfAnalysis {
     minusDi: last(adxSeries.minusDi),
     stochK: last(stoch.k),
     stochD: last(stoch.d),
+    bbUpper: last(bb.upper),
+    bbLower: last(bb.lower),
+    bbBandwidthPct,
+    bbSqueeze: bbBandwidthPct !== null && bbBandwidthPct < 4,
+    vwap: last(vwapSeries),
     volumeZ,
     volumeSpike: volumeZ !== null && volumeZ >= 2.5,
+    lastCandleSide,
     obvTrend: obvTrendOf(closes, volumes),
     structure: analyzeStructure(candles),
     regime: classifyRegime(last(adxSeries.adx), atrPctOf(atrVal, price)),
@@ -260,6 +291,45 @@ export async function getSignal(base: string): Promise<SignalAnalysis> {
     plan = { ...plan, direction: 'NO_TRADE', validAgainWhen: `Currently blocked: ${reason}` };
   }
 
+  const fmtLv = (v: number | null) =>
+    v === null ? 'n/a' : v < 10 ? `$${v.toFixed(4)}` : `$${v.toFixed(2)}`;
+
+  const setupSwings = findSwings(setupCandles);
+  const sr = majorSupportResistance(setupSwings, setup.price);
+  const fib = computeFibLevels(setupSwings);
+  const keyLevels: KeyLevels = {
+    ...sr,
+    ...fib,
+    ema200: setup.ema200,
+    vwap: setup.vwap,
+    bbUpper: setup.bbUpper,
+    bbLower: setup.bbLower,
+    bbSqueeze: setup.bbSqueeze,
+  };
+
+  let setupGrade: SetupGrade = 'WAIT';
+  if (scoring.direction !== 'NO_TRADE') {
+    if (scoring.confidence >= 75 && scoring.agreeingGroups === 5 && (plan.riskReward ?? 0) >= 2.5) {
+      setupGrade = 'A+';
+    } else if (scoring.confidence >= 65 && scoring.agreeingGroups >= 4 && (plan.riskReward ?? 0) >= 2) {
+      setupGrade = 'A';
+    } else if (scoring.confidence >= 55) {
+      setupGrade = 'B';
+    } else {
+      setupGrade = 'C';
+    }
+  }
+
+  const scenarios: ScenarioAnalysis = {
+    setupGrade,
+    bullishTrigger: sr.immediateResistance
+      ? `4H close above ${fmtLv(sr.immediateResistance)} confirms bullish breakout${sr.majorResistance ? ` toward ${fmtLv(sr.majorResistance)}` : ''}.`
+      : `Hold above ${fmtLv(setup.ema50 ?? setup.price)} with rising volume confirms upward continuation.`,
+    bearishTrigger: sr.immediateSupport
+      ? `4H close below ${fmtLv(sr.immediateSupport)} triggers bearish breakdown${sr.majorSupport ? ` toward ${fmtLv(sr.majorSupport)}` : ''}.`
+      : `Rejection at ${fmtLv(setup.ema20 ?? setup.price)} with falling OBV opens downside risk.`,
+  };
+
   const analysis: SignalAnalysis = {
     symbol: base,
     source: 'Binance klines (real exchange data)',
@@ -268,6 +338,8 @@ export async function getSignal(base: string): Promise<SignalAnalysis> {
     timeframes,
     scoring,
     plan,
+    keyLevels,
+    scenarios,
     weightsVersion: 'v1 heuristic weights — NOT backtested yet (plan phase 5)',
     caveats: [
       'Confluence weights are v1 heuristics, not yet backtested — treat confidence as evidence strength, never as win probability.',

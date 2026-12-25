@@ -226,11 +226,11 @@ export default function CryptoDetailPage() {
         </div>
 
         {/* AI Prediction + Trading Assistant (Gemini, grounded in real data) */}
-        <div className="grid lg:grid-cols-3 gap-4 mb-6 animate-slide-up animate-delay-300">
-          <div className="lg:col-span-1">
+        <div className="grid lg:grid-cols-12 gap-4 mb-6 animate-slide-up animate-delay-300">
+          <div className="lg:col-span-7">
             <PredictionCard symbol={symbol} />
           </div>
-          <div className="lg:col-span-2">
+          <div className="lg:col-span-5">
             <TradingAgent symbol={symbol} />
           </div>
         </div>

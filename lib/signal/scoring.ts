@@ -58,7 +58,7 @@ function trendScore(t: TfAnalysis): { score: number; detail: string } {
   };
 }
 
-/** Momentum score from RSI (0.7) + MACD histogram sign (0.3) on 4h. */
+/** Momentum score from RSI (0.7) + MACD histogram sign (0.3) + RSI divergence on 4h. */
 function momentumScore(t: TfAnalysis): { score: number; detail: string } {
   const parts: string[] = [];
   let rsiPart = 0;
@@ -76,7 +76,18 @@ function momentumScore(t: TfAnalysis): { score: number; detail: string } {
   if (t.stochK !== null && t.stochD !== null) {
     parts.push(`StochRSI K ${t.stochK.toFixed(0)}/D ${t.stochD.toFixed(0)}`);
   }
-  const score = Math.round(clamp(rsiPart * 0.7 + macdPart * 0.3));
+  let divAdj = 0;
+  if (t.rsiDivergence === 'BULLISH') {
+    divAdj = 15;
+    parts.push('Bullish RSI div');
+  } else if (t.rsiDivergence === 'BEARISH') {
+    divAdj = -15;
+    parts.push('Bearish RSI div');
+  }
+  if (t.bbSqueeze) {
+    parts.push('BB Squeeze');
+  }
+  const score = Math.round(clamp(rsiPart * 0.7 + macdPart * 0.3 + divAdj));
   return { score, detail: `${t.tf}: ${parts.join(', ')}` };
 }
 
@@ -107,16 +118,18 @@ function alignmentScore(timeframes: TfAnalysis[]): { score: number; detail: stri
   return { score, detail: `${bull} bullish vs ${bear} bearish of ${timeframes.length} timeframes` };
 }
 
-/** Volume confirmation from the setup timeframe's latest z-score + candle side. */
+/** Volume confirmation from setup timeframe's z-score, candle side, and OBV trend. */
 function volumeScore(t: TfAnalysis): { score: number; detail: string } {
   if (t.volumeZ === null) return { score: 0, detail: '4h volume baseline unavailable' };
-  const capped = Math.min(t.volumeZ, 3);
-  // Direction = side of the last closed candle's move vs previous close.
-  const signed = Math.sign(t.macdHist ?? 0) || 0;
-  const score = Math.round(clamp((capped / 3) * 100 * (signed === 0 ? 0 : Math.sign(signed))));
+  const capped = Math.min(Math.max(t.volumeZ, 0), 3);
+  const candleDir =
+    t.lastCandleSide === 'bull' ? 1 : t.lastCandleSide === 'bear' ? -1 : Math.sign(t.macdHist ?? 0);
+  const obvAdj = t.obvTrend === 'RISING' ? 25 : t.obvTrend === 'FALLING' ? -25 : 0;
+  const zComponent = (capped / 3) * 75 * (candleDir === 0 ? 0 : Math.sign(candleDir));
+  const score = Math.round(clamp(zComponent + obvAdj));
   return {
     score,
-    detail: `4h volume z=${t.volumeZ.toFixed(1)}${t.volumeSpike ? ' (SPIKE)' : ''}`,
+    detail: `4h volume z=${t.volumeZ.toFixed(1)}${t.volumeSpike ? ' (SPIKE)' : ''}${t.obvTrend ? `, OBV ${t.obvTrend}` : ''}`,
   };
 }
 
